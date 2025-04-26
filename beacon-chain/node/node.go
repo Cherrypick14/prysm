@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/OffchainLabs/prysm/v6/api/server/httprest"
 	"github.com/OffchainLabs/prysm/v6/api/server/middleware"
@@ -414,6 +415,23 @@ func (b *BeaconNode) BlockFeed() *event.Feed {
 func (b *BeaconNode) OperationFeed() event.SubscriberSender {
 	return b.opFeed
 }
+// retryOperation tries to execute the provided operation (which is a function returning an error)
+// and It will retry a specified number of times with a delay between each attempt.
+func retryOperation(retries int, delay time.Duration, operation func() error) error {
+    for i := 0; i < retries; i++ {
+        err := operation()
+        if err == nil {
+            return nil
+        }
+
+        // Log the error and retry after the delay
+        log.Printf("Attempt %d failed: %v. Retrying after %v...", i+1, err, delay)
+        time.Sleep(delay)
+    }
+
+    // If all the  retries failed, return the last error
+    return errors.New("operation failed after retries")
+}
 
 // Start the BeaconNode and kicks off every registered service.
 func (b *BeaconNode) Start() {
@@ -422,8 +440,16 @@ func (b *BeaconNode) Start() {
 	log.WithFields(logrus.Fields{
 		"version": version.Version(),
 	}).Info("Starting beacon node")
-
-	b.services.StartAll()
+   
+	// Retry logic for starting services
+	err := retryOperation(3, 2*time.Second, func() error {
+		b.services.StartAll() // Starting all services(network, sync, ...)
+		return nil
+	})
+	
+	if err != nil {
+        log.WithError(err).Fatal("Failed to start beacon node services after retries")
+    }
 
 	stop := b.stop
 	b.lock.Unlock()
